@@ -17,17 +17,49 @@ Tất cả chỉ chạm vào các file Java do Paper tự viết (không chạm 
 | Khởi tạo lõi | `CraftServer` (cuối phần tạo plugin manager) | Đọc `config/icecore.yml`, tạo pool async, anti-lag, profiler; tự tắt pool khi JVM thoát |
 | Tín hiệu mỗi tick | `PaperEventManager.callEvent` | Bắt `ServerTickEndEvent` (Paper bắn mỗi tick, có sẵn thời gian tick tính bằng ms) rồi đẩy vào anti-lag |
 | Profiler theo plugin | `PaperEventManager` và `CraftScheduler` | Đo thời gian listener sự kiện đồng bộ và task đồng bộ của từng plugin |
-| Hiệu ứng anti-lag | `IceCoreHooks.applyAntiLag` | Giảm simulation distance và giới hạn mob của mọi world theo mức, về mức 0 thì khôi phục giá trị gốc |
-| Lệnh `/icecore` | `PaperCommands` | `status`, `profiler [n]`, `bench ...`, `reload`; quyền `icecore.command` (mặc định OP) |
+| Hiệu ứng anti-lag | `IceCoreHooks.applyAntiLag` | Giảm simulation distance, tầm kích hoạt entity (`SpigotWorldConfig`) và giới hạn mob của mọi world theo mức, về mức 0 thì khôi phục giá trị gốc |
+| Lệnh `/icecore` | `PaperCommands` | `status`, `profiler [n]`, `bench ...`, `backup now`, `reload`; quyền `icecore.command` (mặc định OP) |
 
 Lưu ý:
 - Số đo profiler của một plugin gồm cả thời gian xử lý sự kiện lồng nhau do plugin đó gây ra.
-- Hiệu ứng anti-lag hiện chỉ gồm simulation distance và mob cap. Hệ số `entity-activation-range` đã có trong cấu hình
-  nhưng CHƯA được nối (cần mã Minecraft giải nén).
+- Hiệu ứng anti-lag gồm simulation distance, mob cap và tầm kích hoạt entity. Với tầm kích hoạt, loại nào Paper đặt
+  `<= 0` (tắt) thì giữ nguyên, loại nào dương thì nhân với hệ số nhưng không thấp hơn 2. Nếu bạn chạy `/paper reload`
+  trong lúc anti-lag đang ở mức cao, giá trị cấu hình mới ghi đè hiệu ứng cho tới lần đổi mức kế tiếp.
 - Anti-lag ghi đè simulation distance và spawn limit của world khi đang ở mức cao; plugin khác đổi các giá trị này
   trong lúc đó sẽ bị khôi phục về giá trị gốc khi anti-lag hạ về mức 0.
 
 Cách thử sau khi có jar: chạy server, vào game hoặc console gõ `icecore status`, rồi `icecore profiler`.
+
+## Tính năng thêm trong v0.7
+
+Tất cả viết bằng Java thuần và API Bukkit, không chạm mã Minecraft.
+
+**Sao lưu tự động** (`backup.*` trong `icecore.yml`, mặc định TẮT):
+- Mỗi `interval-minutes` phút luồng chính chạy `save-off` và `save-all flush` (chặn vài giây, có chủ ý), rồi giao việc
+  nén thư mục các world cho luồng async mức ưu tiên thấp. Xong thì chạy `save-on`.
+- `save-on` luôn được chạy lại kể cả khi nén lỗi hoặc quá 30 phút. Nếu server sập giữa chừng, lần khởi động sau
+  lưu thế giới tự bật lại bình thường.
+- File zip ghi tạm rồi mới đổi tên, nên không để lại bản dang dở. Nén ở mức nhanh nhất để đỡ tốn CPU điện thoại.
+- Giữ `keep` bản mới nhất; chỉ xóa file tên `icecore-backup-*.zip`, không đụng file khác trong thư mục.
+- Chạy ngay một lần: `/icecore backup now`. Kết quả ghi vào log và hiện ở `/icecore status`.
+- Nên khôi phục thử một bản trước khi tin vào nó.
+
+**Phát hiện tick bị đứng** (`watchdog.*`, mặc định BẬT, ngưỡng 2000 ms): khi một tick không xong đúng hạn, ghi log
+kèm 30 dòng vị trí mã luồng chính đang chạy, mỗi lần đứng chỉ ghi một lần. Không dừng hay ngắt server.
+Tự tạm ngưng khi đang sao lưu và khi server đang tắt.
+
+**`/icecore status` đầy đủ hơn:** heap, số lần và thời gian GC, tải CPU, nhiệt độ (nếu Android cho phép đọc), số
+người chơi, entity, chunk và block entity từng world.
+
+**Tự khởi động lại khi sập:** `ICECORE_AUTORESTART=1 ./scripts/start.sh icecore.jar`. Thoát bình thường (lệnh `stop`)
+thì dừng hẳn; sập 3 lần liên tiếp mà mỗi lần chạy chưa tới 60 giây thì bỏ cuộc.
+
+## Lấy mã Minecraft để viết tối ưu
+
+Job `build` có bước "Gom ma nguon Minecraft" và tải lên artifact `minecraft-sources-subset`. Bản v0.5 gom được
+các file ở trạng thái CHƯA có patch tính năng của Paper (thiếu Moonrise, Entity Activation Range...), nên không đủ để
+viết patch cho chunk và entity. Từ v0.6 bước này ghi thêm `INFO.txt` (vị trí thư mục, dấu hiệu patch tính năng đã áp,
+git log) và gom mọi bản tìm thấy theo đúng đường dẫn đầy đủ. Tải artifact mới và gửi lại cho mình.
 
 ## Đo hiệu năng (`/icecore bench`)
 
@@ -85,8 +117,8 @@ Cố ý giữ nguyên (đổi sẽ làm hỏng plugin hoặc dữ liệu cũ):
 - Ba patch build (`icecore-server`, `icecore-api`, `icecore-checkstyle`) và ba patch đổi thương hiệu
   (`PaperVersionFetcher`, `Metrics`, `PaperConfigurations`) đều áp sạch lên mã Paper 26.3 đó.
   Chưa biên dịch được phần Java đã patch vì cần chạy `applyAllPatches` trước.
-- `icecore-common` biên dịch và qua 61 kiểm tra trên JDK 21.
-- Hai lớp phía server (`IceCoreHooks`, `IceCoreCommand`) biên dịch sạch với bộ stub dựng theo chữ ký API đã kiểm tra
+- `icecore-common` biên dịch và qua 84 kiểm tra trên JDK 21.
+- Các lớp phía server (`IceCoreHooks`, `IceCoreCommand`, `BenchLoad`, `BackupJob`) biên dịch sạch với bộ stub dựng theo chữ ký API đã kiểm tra
   trong mã nguồn Paper; chưa biên dịch với thư viện thật.
 
 ## Chưa kiểm tra

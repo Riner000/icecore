@@ -5,9 +5,11 @@ import icestudio.icecore.common.antilag.AntiLagController;
 import icestudio.icecore.common.async.IceAsyncPool;
 import icestudio.icecore.common.bench.TickBench;
 import icestudio.icecore.common.profiler.PluginProfiler;
+import icestudio.icecore.common.system.SystemInfo;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
+import org.bukkit.World;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.EntityType;
@@ -21,7 +23,7 @@ import java.util.Locale;
 /** Lệnh /icecore: status, profiler [n], reload. Quyền icecore.command (mặc định OP). */
 public final class IceCoreCommand extends Command {
     private static final String PERMISSION = "icecore.command";
-    private static final List<String> SUBCOMMANDS = List.of("status", "profiler", "bench", "reload");
+    private static final List<String> SUBCOMMANDS = List.of("status", "profiler", "bench", "backup", "reload");
     private static final List<String> BENCH_SUBCOMMANDS = List.of("start", "stop", "spawn", "clear");
     private static final List<String> BENCH_TYPES = List.of("zombie", "villager", "cow");
     private static final int BENCH_DEFAULT_SECONDS = 60;
@@ -31,7 +33,7 @@ public final class IceCoreCommand extends Command {
     public IceCoreCommand() {
         super("icecore");
         this.description = "IceCore status, profiler and reload";
-        this.usageMessage = "/icecore <status|profiler [n]|bench|reload>";
+        this.usageMessage = "/icecore <status|profiler [n]|bench|backup now|reload>";
         this.setPermission(PERMISSION);
         if (Bukkit.getPluginManager().getPermission(PERMISSION) == null) {
             Bukkit.getPluginManager().addPermission(new Permission(PERMISSION, PermissionDefault.OP));
@@ -53,6 +55,7 @@ public final class IceCoreCommand extends Command {
             case "status" -> status(sender, rt);
             case "profiler" -> profiler(sender, rt, args);
             case "bench" -> bench(sender, rt, args);
+            case "backup" -> backup(sender, rt, args);
             case "reload" -> reload(sender, rt);
             default -> send(sender, "Dùng: " + this.usageMessage, NamedTextColor.YELLOW);
         }
@@ -71,6 +74,27 @@ public final class IceCoreCommand extends Command {
         send(sender, "Async: đang chờ " + pool.pending() + ", đã gửi " + pool.submitted()
                 + ", xong " + pool.completed() + ", từ chối " + pool.rejected(), NamedTextColor.GRAY);
         send(sender, "Profiler: " + (rt.profiler().isEnabled() ? "bật" : "tắt"), NamedTextColor.GRAY);
+        SystemInfo.Snapshot info = SystemInfo.capture();
+        send(sender, String.format(Locale.ROOT, "Bộ nhớ heap: %d/%d MB | GC: %d lần, %d ms | %d nhân CPU%s%s",
+                info.heapUsedMb(), info.heapMaxMb(), info.gcCount(), info.gcTimeMs(), info.cpuCores(),
+                Double.isNaN(info.loadAverage()) ? "" : String.format(Locale.ROOT, ", tải %.2f", info.loadAverage()),
+                Double.isNaN(info.tempCelsius()) ? "" : String.format(Locale.ROOT, ", nhiệt %.0f°C", info.tempCelsius())),
+                NamedTextColor.GRAY);
+        for (World world : Bukkit.getWorlds()) {
+            send(sender, String.format(Locale.ROOT, "World %s: %d người, %d entity, %d chunk, %d block entity",
+                    world.getName(), world.getPlayerCount(), world.getEntityCount(), world.getChunkCount(),
+                    world.getTileEntityCount()), NamedTextColor.GRAY);
+        }
+        send(sender, "Sao lưu: " + (BackupJob.isRunning() ? "đang chạy" : "rảnh") + " | lần gần nhất: "
+                + BackupJob.lastResult(), NamedTextColor.GRAY);
+    }
+
+    private static void backup(CommandSender sender, IceCoreRuntime rt, String[] args) {
+        if (args.length > 1 && args[1].equalsIgnoreCase("now")) {
+            send(sender, BackupJob.requestNow(rt), NamedTextColor.AQUA);
+        } else {
+            send(sender, "Dùng: /icecore backup now. Lần gần nhất: " + BackupJob.lastResult(), NamedTextColor.YELLOW);
+        }
     }
 
     private static void profiler(CommandSender sender, IceCoreRuntime rt, String[] args) {
@@ -199,6 +223,9 @@ public final class IceCoreCommand extends Command {
         if (args.length == 1) {
             String prefix = args[0].toLowerCase(Locale.ROOT);
             return SUBCOMMANDS.stream().filter(s -> s.startsWith(prefix)).toList();
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("backup")) {
+            return "now".startsWith(args[1].toLowerCase(Locale.ROOT)) ? List.of("now") : List.of();
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("bench")) {
             String prefix = args[1].toLowerCase(Locale.ROOT);

@@ -6,6 +6,7 @@ import icestudio.icecore.common.bench.TickBench;
 import icestudio.icecore.common.config.IceConfig;
 import icestudio.icecore.common.config.IceOptions;
 import icestudio.icecore.common.profiler.PluginProfiler;
+import icestudio.icecore.common.watchdog.StallWatchdog;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -27,6 +28,7 @@ public final class IceCoreRuntime {
     private final PluginProfiler profiler = new PluginProfiler();
     private final TickBench bench = new TickBench();
     private final int poolThreads;
+    private final StallWatchdog watchdog;
     private volatile AntiLagController antiLag;
     private volatile Consumer<AntiLagController.Change> effectListener = c -> {};
     private volatile List<PluginProfiler.Entry> lastWindow = List.of();
@@ -40,7 +42,9 @@ public final class IceCoreRuntime {
         this.poolThreads = cfgThreads > 0 ? cfgThreads : IceAsyncPool.autoThreads(Runtime.getRuntime().availableProcessors());
         this.asyncPool = new IceAsyncPool(poolThreads, IceOptions.ASYNC_QUEUE_LIMIT.integer(),
                 t -> log.accept("[IceCore] Lỗi trong tác vụ async: " + t));
+        this.watchdog = new StallWatchdog(log);
         applyDynamicConfig();
+        watchdog.start(250);
         log.accept("[IceCore] Khởi động lõi: async=" + poolThreads + " luồng, anti-lag="
                 + (IceOptions.ANTILAG_ENABLED.bool() ? "bật" : "tắt"));
     }
@@ -59,6 +63,7 @@ public final class IceCoreRuntime {
     public static synchronized void shutdown() {
         IceCoreRuntime r = instance;
         if (r != null) {
+            r.watchdog.stop();
             r.asyncPool.shutdown(5000);
             instance = null;
         }
@@ -75,6 +80,7 @@ public final class IceCoreRuntime {
 
     private void applyDynamicConfig() {
         profiler.setEnabled(IceOptions.PROFILER_ENABLED.bool());
+        watchdog.configure(IceOptions.WATCHDOG_ENABLED.bool(), IceOptions.WATCHDOG_STALL_MS.integer());
         AntiLagController previous = antiLag;
         int previousLevel = previous == null ? 0 : previous.level();
         if (IceOptions.ANTILAG_ENABLED.bool()) {
@@ -103,6 +109,8 @@ public final class IceCoreRuntime {
 
     public TickBench bench() { return bench; }
 
+    public StallWatchdog watchdog() { return watchdog; }
+
     /** null khi anti-lag tắt. */
     public AntiLagController antiLag() { return antiLag; }
 
@@ -110,6 +118,7 @@ public final class IceCoreRuntime {
 
     /** Gọi cuối mỗi tick trên luồng chính, truyền thời gian xử lý tick đó (ms). */
     public void onTickEnd(double msptThisTick) {
+        watchdog.tickCompleted();
         profiler.tick();
         bench.onTick(msptThisTick);
         if (++windowCounter >= IceOptions.PROFILER_WINDOW_TICKS.integer()) {

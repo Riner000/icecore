@@ -1,0 +1,19 @@
+# Gradle
+.gradle
+build
+/run
+
+# Sinh ra bởi applyAllPatches (không đưa vào git)
+/icecore-server/build.gradle.kts
+/icecore-server/src/minecraft
+/paper-server
+/icecore-api/build.gradle.kts
+/paper-api
+/paper-api-generator
+/paper-checkstyle
+/.checkstyle
+/icecore-checkstyle/build.gradle.kts
+
+.idea/
+out/
+*.log

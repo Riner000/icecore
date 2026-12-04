@@ -2,6 +2,7 @@
 # IceCore - script khởi động cho Termux / Linux
 # Dùng:  ./start.sh [file.jar]
 # Biến tuỳ chọn:  ICECORE_HEAP (mặc định 5G)   JAVA_BIN (mặc định java)
+#                 ICECORE_AUTORESTART=1 (tự chạy lại khi sập)   ICECORE_RESTART_DELAY (giây, mặc định 10)
 #                 ICECORE_MIN_JAVA (mặc định 25: bản 26.x cần Java 25, bản 1.21.11 dùng 21)
 set -u
 
@@ -55,4 +56,27 @@ FLAGS=(
   -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8
 )
 
-exec "$JAVA_BIN" "${FLAGS[@]}" -jar "$JAR" --nogui
+# Tự khởi động lại khi server sập (bật bằng ICECORE_AUTORESTART=1). Thoát bình thường (mã 0, ví dụ lệnh stop)
+# thì dừng hẳn. Sập 3 lần liên tiếp mà mỗi lần chạy chưa tới 60 giây thì bỏ cuộc để khỏi lặp vô hạn.
+if [ "${ICECORE_AUTORESTART:-0}" != "1" ]; then
+  exec "$JAVA_BIN" "${FLAGS[@]}" -jar "$JAR" --nogui
+fi
+
+DELAY="${ICECORE_RESTART_DELAY:-10}"
+crashes=0
+while true; do
+  started=$(date +%s)
+  "$JAVA_BIN" "${FLAGS[@]}" -jar "$JAR" --nogui
+  code=$?
+  if [ "$code" -eq 0 ]; then
+    echo "[IceCore] Server đã tắt bình thường."
+    break
+  fi
+  if [ $(( $(date +%s) - started )) -lt 60 ]; then crashes=$(( crashes + 1 )); else crashes=1; fi
+  if [ "$crashes" -ge 3 ]; then
+    echo "[IceCore] Sập 3 lần liên tiếp trong vòng 60 giây mỗi lần, dừng tự khởi động lại."
+    break
+  fi
+  echo "[IceCore] Server thoát với mã $code, khởi động lại sau ${DELAY} giây (Ctrl+C để dừng)..."
+  sleep "$DELAY"
+done

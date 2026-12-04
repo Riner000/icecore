@@ -37,6 +37,28 @@ jobs:
         if: always()
         run: |
           mkdir -p export
+          {
+            echo "## Thu muc nguon"
+            find . -maxdepth 5 -type d -path "*/src/*" \( -name minecraft -o -name main \) -not -path "./.git/*" -not -path "*/.gradle/*" | sort
+            echo
+            echo "## Vi tri MinecraftServer.java"
+            find . -name MinecraftServer.java -not -path "./.git/*" -not -path "./export/*"
+            echo
+            echo "## Dau hieu patch tinh nang da ap (activatedTick trong Entity.java)"
+            grep -rl "activatedTick" --include=Entity.java . 2>/dev/null | grep -v "^./export" | head
+            echo
+            echo "## Git log cua cac thu muc nguon"
+            for d in paper-server icecore-server; do
+              if [ -d "$d/.git" ]; then echo "[$d]"; git -C "$d" log --oneline | head -40; fi
+            done
+          } > export/INFO.txt 2>&1
+          copy_file() {
+            find . -path "*/$1" -not -path "./.git/*" -not -path "*/.gradle/*" -not -path "./export/*" | while read -r f; do
+              dest="export/$(dirname "${f#./}")"
+              mkdir -p "$dest"
+              cp "$f" "$dest/"
+            done
+          }
           for name in \
             net/minecraft/server/MinecraftServer.java \
             net/minecraft/server/level/ServerLevel.java \
@@ -44,16 +66,16 @@ jobs:
             net/minecraft/server/level/ServerChunkCache.java \
             net/minecraft/world/level/Level.java \
             net/minecraft/world/entity/Entity.java \
+            net/minecraft/world/entity/LivingEntity.java \
             net/minecraft/world/entity/Mob.java \
+            net/minecraft/world/entity/PathfinderMob.java \
+            net/minecraft/world/entity/ai/goal/GoalSelector.java \
+            io/papermc/paper/entity/activation/ActivationRange.java \
             net/minecraft/server/network/ServerGamePacketListenerImpl.java; do
-            find . -path "*/src/minecraft/java/$name" -not -path "./export/*" | while read -r f; do
-              mkdir -p "export/$(dirname "$name")"
-              cp "$f" "export/$name"
-            done
+            copy_file "$name"
           done
-          find . -name "*.log" -path "*/build/*" -maxdepth 4 | head -5 | while read -r f; do cp "$f" export/ ; done
           (cd export && find . -type f | sort > FILE_LIST.txt)
-          cat export/FILE_LIST.txt
+          cat export/INFO.txt export/FILE_LIST.txt
 
       - name: Upload ma nguon da gom
         if: always()

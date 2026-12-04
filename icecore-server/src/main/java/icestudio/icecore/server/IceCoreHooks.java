@@ -7,10 +7,13 @@ import icestudio.icecore.common.profiler.PluginProfiler;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.bukkit.Bukkit;
+import net.minecraft.server.level.ServerLevel;
 import org.bukkit.World;
+import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.entity.SpawnCategory;
 import org.bukkit.event.Event;
 import org.bukkit.plugin.Plugin;
+import org.spigotmc.SpigotWorldConfig;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -30,13 +33,15 @@ public final class IceCoreHooks {
 
     private static final Logger LOGGER = LogManager.getLogger("IceCore");
     private static final int MIN_SIMULATION_DISTANCE = 2;
+    private static final int MIN_ACTIVATION_RANGE = 2;
 
     private static volatile IceCoreRuntime runtime;
 
     /** Chỉ dùng trên luồng chính. Lưu giá trị gốc của từng world trước khi anti-lag thay đổi. */
     private static final Map<UUID, Baseline> BASELINES = new HashMap<>();
 
-    private record Baseline(int simulationDistance, Map<SpawnCategory, Integer> spawnLimits) {}
+    /** activationRanges null nếu không đọc được cấu hình; thứ tự theo {@link #captureActivation}. */
+    private record Baseline(int simulationDistance, Map<SpawnCategory, Integer> spawnLimits, int[] activationRanges) {}
 
     private IceCoreHooks() {}
 
@@ -48,6 +53,7 @@ public final class IceCoreHooks {
         try {
             IceCoreRuntime r = IceCoreRuntime.init(Path.of("config"), msg -> LOGGER.info(msg));
             r.setEffectListener(IceCoreHooks::applyAntiLag);
+            r.watchdog().setSuppressWhen(Bukkit::isStopping);
             Runtime.getRuntime().addShutdownHook(new Thread(IceCoreRuntime::shutdown, "IceCore-Shutdown"));
             runtime = r;
         } catch (IOException | RuntimeException e) {
@@ -84,6 +90,7 @@ public final class IceCoreHooks {
         IceCoreRuntime r = runtime;
         if (r != null) {
             r.onTickEnd(tickMs);
+            BackupJob.tick(r);
         }
     }
 
@@ -96,6 +103,7 @@ public final class IceCoreHooks {
         int level = change.to();
         double[] simReduction = IceOptions.SCALE_SIM_DISTANCE.doubles();
         double[] mobCap = IceOptions.SCALE_MOB_CAP.doubles();
+        double[] activationScale = IceOptions.SCALE_ENTITY_RANGE.doubles();
         for (World world : Bukkit.getWorlds()) {
             UUID id = world.getUID();
             Baseline base = BASELINES.get(id);
@@ -116,6 +124,10 @@ public final class IceCoreHooks {
                 int scaled = (int) Math.floor(e.getValue() * mobCap[level]);
                 world.setSpawnLimit(e.getKey(), Math.max(1, scaled));
             }
+            SpigotWorldConfig spigot = spigotConfig(world);
+            if (spigot != null && base.activationRanges() != null) {
+                scaleActivation(spigot, base.activationRanges(), activationScale[level]);
+            }
         }
     }
 
@@ -130,11 +142,52 @@ public final class IceCoreHooks {
                 limits.put(category, limit);
             }
         }
-        return new Baseline(world.getSimulationDistance(), limits);
+        SpigotWorldConfig spigot = spigotConfig(world);
+        return new Baseline(world.getSimulationDistance(), limits, spigot == null ? null : captureActivation(spigot));
+    }
+
+    private static SpigotWorldConfig spigotConfig(World world) {
+        if (world instanceof CraftWorld craftWorld) {
+            ServerLevel level = craftWorld.getHandle();
+            return level.spigotConfig;
+        }
+        return null;
+    }
+
+    /** Thứ tự: animal, monster, raider, misc, flyingMonster, water, villager. */
+    private static int[] captureActivation(SpigotWorldConfig c) {
+        return new int[]{c.animalActivationRange, c.monsterActivationRange, c.raiderActivationRange,
+                c.miscActivationRange, c.flyingMonsterActivationRange, c.waterActivationRange, c.villagerActivationRange};
+    }
+
+    private static void writeActivation(SpigotWorldConfig c, int[] v) {
+        c.animalActivationRange = v[0];
+        c.monsterActivationRange = v[1];
+        c.raiderActivationRange = v[2];
+        c.miscActivationRange = v[3];
+        c.flyingMonsterActivationRange = v[4];
+        c.waterActivationRange = v[5];
+        c.villagerActivationRange = v[6];
+    }
+
+    /**
+     * Thu nhỏ tầm kích hoạt entity. Giá trị gốc nhỏ hơn hoặc bằng 0 nghĩa là Paper tắt tính năng cho loại đó
+     * (luôn tick), nên giữ nguyên, không biến thành tầm dương.
+     */
+    private static void scaleActivation(SpigotWorldConfig c, int[] base, double scale) {
+        int[] scaled = new int[base.length];
+        for (int i = 0; i < base.length; i++) {
+            scaled[i] = base[i] <= 0 ? base[i] : Math.max(MIN_ACTIVATION_RANGE, (int) Math.floor(base[i] * scale));
+        }
+        writeActivation(c, scaled);
     }
 
     private static void restore(World world, Baseline base) {
         world.setSimulationDistance(base.simulationDistance());
+        SpigotWorldConfig spigot = spigotConfig(world);
+        if (spigot != null && base.activationRanges() != null) {
+            writeActivation(spigot, base.activationRanges());
+        }
         for (Map.Entry<SpawnCategory, Integer> e : base.spawnLimits().entrySet()) {
             world.setSpawnLimit(e.getKey(), e.getValue());
         }

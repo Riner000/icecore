@@ -3,7 +3,10 @@ package icestudio.icecore.common;
 import icestudio.icecore.common.antilag.AntiLagController;
 import icestudio.icecore.common.async.IceAsyncPool;
 import icestudio.icecore.common.async.IceAsyncPool.Priority;
+import icestudio.icecore.common.backup.BackupService;
 import icestudio.icecore.common.bench.TickBench;
+import icestudio.icecore.common.system.SystemInfo;
+import icestudio.icecore.common.watchdog.StallWatchdog;
 import icestudio.icecore.common.config.IceConfig;
 import icestudio.icecore.common.config.IceOptions;
 import icestudio.icecore.common.config.MiniYaml;
@@ -17,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.ZipFile;
 
 /** Kiểm thử không cần thư viện ngoài. Chạy: java -cp out icestudio.icecore.common.SelfTest */
 public final class SelfTest {
@@ -38,6 +43,9 @@ public final class SelfTest {
         testProfiler();
         testPool();
         testBench();
+        testWatchdog();
+        testSystemInfo();
+        testBackup();
         testRuntime();
         System.out.println(checks + " kiểm tra, " + failures + " lỗi");
         if (failures > 0) System.exit(1);
@@ -213,6 +221,82 @@ public final class SelfTest {
         check(b.start(5, got::add) && b.cancel() && !b.isRunning(), "hủy phiên đo");
         b.onTick(1);
         check(got.size() == 1, "đã hủy thì không báo cáo");
+    }
+
+    private static void testWatchdog() {
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        List<String> logs = new ArrayList<>();
+        StallWatchdog w = new StallWatchdog(logs::add, clock::get);
+        w.configure(true, 2000);
+        check(!w.check(), "chưa có tick nào thì không báo");
+        w.tickCompleted();
+        clock.addAndGet(1_500_000_000L);
+        check(!w.check() && logs.isEmpty(), "chưa quá ngưỡng thì không báo");
+        clock.addAndGet(1_000_000_000L);
+        check(w.check() && logs.size() == 1, "quá ngưỡng thì báo một lần");
+        check(logs.get(0).contains("SelfTest") && logs.get(0).contains("2500 ms"), "báo cáo có vị trí mã và thời gian đứng");
+        check(!w.check() && logs.size() == 1, "cùng một lần đứng không báo lặp");
+        w.tickCompleted();
+        clock.addAndGet(3_000_000_000L);
+        check(w.check() && logs.size() == 2, "tick chạy lại rồi đứng nữa thì báo tiếp");
+
+        w.tickCompleted();
+        w.pause();
+        clock.addAndGet(5_000_000_000L);
+        check(!w.check(), "đang tạm ngưng thì không báo");
+        w.resume();
+        check(!w.check(), "vừa tiếp tục thì chưa báo ngay");
+        clock.addAndGet(2_100_000_000L);
+        w.setSuppressWhen(() -> true);
+        check(!w.check(), "bị chặn (server đang tắt) thì không báo");
+        w.setSuppressWhen(null);
+        w.configure(false, 2000);
+        check(!w.check(), "tắt cấu hình thì không báo");
+        w.configure(true, 2000);
+        check(w.check(), "bật lại thì báo");
+    }
+
+    private static void testSystemInfo() {
+        SystemInfo.Snapshot s = SystemInfo.capture();
+        check(s.heapMaxMb() > 0 && s.heapUsedMb() >= 0 && s.cpuCores() >= 1, "đọc được bộ nhớ và số nhân");
+        check(SystemInfo.parseMilliCelsius("45000\n") == 45.0, "đọc nhiệt độ 45 độ");
+        check(Double.isNaN(SystemInfo.parseMilliCelsius("abc")) && Double.isNaN(SystemInfo.parseMilliCelsius("0"))
+                && Double.isNaN(SystemInfo.parseMilliCelsius("999000")) && Double.isNaN(SystemInfo.parseMilliCelsius(null)),
+                "giá trị sai trả NaN");
+    }
+
+    private static void testBackup() throws Exception {
+        Path base = Files.createTempDirectory("icecore-bk");
+        Path world = Files.createDirectories(base.resolve("world/region"));
+        Files.writeString(world.resolve("r.0.0.mca"), "du lieu vung");
+        Files.writeString(base.resolve("world/level.dat"), "level");
+        Files.writeString(base.resolve("world/session.lock"), "khoa");
+        Path backups = Files.createDirectories(base.resolve("backups"));
+        Files.writeString(backups.resolve("cu.zip"), "khong phai ban sao luu cua IceCore");
+        Path target = backups.resolve(BackupService.fileName(java.time.LocalDateTime.of(2026, 12, 4, 10, 30, 5)));
+        check(target.getFileName().toString().equals("icecore-backup-20261204-103005.zip"), "tên file sao lưu theo mốc thời gian");
+
+        BackupService.Result r = BackupService.zip(base, List.of(base.resolve("world"), base.resolve("khong-ton-tai")), target, backups);
+        check(r.files() == 2 && r.skipped() == 0 && r.zipBytes() > 0, "nén 2 file, bỏ session.lock: " + r);
+        check(!Files.exists(target.resolveSibling(target.getFileName() + ".part")), "không để lại file .part");
+        try (ZipFile z = new ZipFile(target.toFile())) {
+            check(z.getEntry("world/region/r.0.0.mca") != null && z.getEntry("world/level.dat") != null, "tên mục tính theo thư mục gốc");
+            check(z.getEntry("world/session.lock") == null, "không chứa session.lock");
+            check(z.stream().noneMatch(e -> e.getName().startsWith("backups/")), "không tự nén thư mục sao lưu");
+        }
+
+        for (int i = 1; i <= 4; i++) {
+            Files.writeString(backups.resolve(BackupService.fileName(java.time.LocalDateTime.of(2026, 12, 4, 10, 30, 5 + i))), "x");
+        }
+        check(BackupService.prune(backups, 2) == 3, "xóa 3 bản cũ nhất trong 5 bản, giữ 2");
+        List<String> left = new ArrayList<>();
+        try (var ds = Files.newDirectoryStream(backups)) {
+            for (Path p : ds) left.add(p.getFileName().toString());
+        }
+        Collections.sort(left);
+        check(left.equals(List.of("cu.zip", "icecore-backup-20261204-103008.zip", "icecore-backup-20261204-103009.zip")),
+                "chỉ xóa file sao lưu của IceCore: " + left);
+        check(BackupService.prune(base.resolve("khong-co"), 2) == 0, "thư mục không tồn tại thì bỏ qua");
     }
 
     private static void testRuntime() throws Exception {

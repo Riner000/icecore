@@ -69,5 +69,31 @@ public final class IceOptions {
             "profiler.warn-ms-per-tick", Kind.DOUBLE, 5.0,
             "Cảnh báo khi một plugin dùng trung bình hơn số ms này mỗi tick.").range(0.1, 1000));
 
+    public static final ConfigOption WATCHDOG_ENABLED = reg(new ConfigOption(
+            "watchdog.enabled", Kind.BOOL, true,
+            "Ghi log kèm vị trí mã khi luồng chính bị đứng lâu, để tìm nguyên nhân giật."));
+    public static final ConfigOption WATCHDOG_STALL_MS = reg(new ConfigOption(
+            "watchdog.stall-ms", Kind.INT, 2000,
+            "Một tick không xong sau ngần này ms thì ghi cảnh báo (mỗi lần đứng chỉ ghi một lần).").range(500, 120000));
+
+    public static final ConfigOption BACKUP_ENABLED = reg(new ConfigOption(
+            "backup.enabled", Kind.BOOL, false,
+            "Bật sao lưu tự động. Lệnh /icecore backup now luôn dùng được kể cả khi tắt."));
+    public static final ConfigOption BACKUP_INTERVAL_MINUTES = reg(new ConfigOption(
+            "backup.interval-minutes", Kind.INT, 120,
+            "Khoảng cách giữa hai lần sao lưu tự động (phút).").range(10, 10080));
+    public static final ConfigOption BACKUP_KEEP = reg(new ConfigOption(
+            "backup.keep", Kind.INT, 5,
+            "Số bản sao lưu giữ lại. Bản cũ hơn bị xóa; chỉ xóa file icecore-backup-*.zip.").range(1, 100));
+    public static final ConfigOption BACKUP_DIRECTORY = reg(new ConfigOption(
+            "backup.directory", Kind.STRING, "backups",
+            "Thư mục chứa bản sao lưu (tính từ thư mục chạy server, hoặc đường dẫn tuyệt đối)."));
+    public static final ConfigOption BACKUP_INCLUDE_PLUGINS = reg(new ConfigOption(
+            "backup.include-plugins", Kind.BOOL, false,
+            "Sao lưu cả thư mục plugins (có thể rất lớn nếu có bản đồ web hoặc dữ liệu nặng)."));
+    public static final ConfigOption BACKUP_INCLUDE_CONFIG = reg(new ConfigOption(
+            "backup.include-config", Kind.BOOL, true,
+            "Sao lưu cả thư mục config và server.properties."));
+
     private IceOptions() {}
 }
